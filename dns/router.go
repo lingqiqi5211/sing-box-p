@@ -52,6 +52,7 @@ type Router struct {
 	started                bool
 	closing                bool
 	allowResolverDiscovery bool
+	ruleByUUID             map[string]adapter.DNSRule
 }
 
 func NewRouter(ctx context.Context, logFactory log.Factory, options option.DNSOptions) (*Router, error) {
@@ -65,6 +66,7 @@ func NewRouter(ctx context.Context, logFactory log.Factory, options option.DNSOp
 		rules:                  make([]adapter.DNSRule, 0, len(options.Rules)),
 		defaultDomainStrategy:  C.DomainStrategy(options.Strategy),
 		allowResolverDiscovery: options.AllowResolverDiscovery,
+		ruleByUUID:             make(map[string]adapter.DNSRule),
 	}
 	if options.DNSClientOptions.IndependentCache {
 		deprecated.Report(ctx, deprecated.OptionIndependentDNSCache)
@@ -143,6 +145,7 @@ func (r *Router) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 			r.closing = true
 			runtimeRules := r.rules
 			r.rules = nil
+			r.ruleByUUID = nil
 			r.rulesAccess.Unlock()
 			closeRules(runtimeRules)
 			return nil
@@ -164,6 +167,10 @@ func (r *Router) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 			return nil
 		}
 		r.rules = newRules
+		r.ruleByUUID = make(map[string]adapter.DNSRule)
+		for _, rule := range newRules {
+			r.ruleByUUID[rule.UUID()] = rule
+		}
 		r.legacyDNSMode = legacyDNSMode
 		r.started = true
 		r.rulesAccess.Unlock()
@@ -293,6 +300,9 @@ func (r *Router) matchDNS(ctx context.Context, rules []adapter.DNSRule, allowFak
 	}
 	for ; currentRuleIndex < len(rules); currentRuleIndex++ {
 		currentRule := rules[currentRuleIndex]
+		if currentRule.Disabled() {
+			continue
+		}
 		if currentRule.WithAddressLimit() && !isAddressQuery {
 			continue
 		}
@@ -584,6 +594,9 @@ func (r *Router) walkDNSRules(ctx context.Context, rules []adapter.DNSRule, mess
 	}
 	for ; state.ruleIndex < len(rules); state.ruleIndex++ {
 		currentRule := rules[state.ruleIndex]
+		if currentRule.Disabled() {
+			continue
+		}
 		hasBindings := len(currentRule.MatchResponseTags()) > 0 || currentRule.MatchResponseAnonymous()
 		if hasBindings {
 			r.settleDNSFutures(ctx, message, state)
@@ -827,6 +840,9 @@ func (r *Router) sweepArmedDNSRules(ctx context.Context, message *mDNS.Msg, stat
 			continue
 		}
 		state.armedRules = append(state.armedRules[:index], state.armedRules[index+1:]...)
+		if armed.rule.Disabled() {
+			continue
+		}
 		metadata.ResetRuleCache()
 		if armed.bindsAnonymous {
 			if armed.anonymousFuture != nil {
@@ -1430,6 +1446,13 @@ func (r *Router) Rules() []adapter.DNSRule {
 	r.rulesAccess.RLock()
 	defer r.rulesAccess.RUnlock()
 	return r.rules
+}
+
+func (r *Router) Rule(uuid string) (adapter.DNSRule, bool) {
+	r.rulesAccess.RLock()
+	defer r.rulesAccess.RUnlock()
+	rule, exists := r.ruleByUUID[uuid]
+	return rule, exists
 }
 
 func findLastCNAMETarget(name string, records []mDNS.RR, qType uint16) string {
