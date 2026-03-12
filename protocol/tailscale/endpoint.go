@@ -86,9 +86,10 @@ type Endpoint struct {
 	resolverDNS       *tailscale.DNS
 	resolvers         map[*tailscale.Resolver]*resolverTransport
 	viaPingAccess     sync.Mutex
-	viaPingPorts      map[tun.Port]*tailscale.ViaPingPort
-	suspended         atomic.Bool
-	started           atomic.Bool
+	viaPingPorts         map[tun.Port]*tailscale.ViaPingPort
+	suspended            atomic.Bool
+	started              atomic.Bool
+	innerDNSQueryOptions adapter.DNSQueryOptions
 }
 
 func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.TailscaleEndpointOptions) (adapter.Endpoint, error) {
@@ -243,6 +244,13 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
 		StackFlow:           tailscaleEndpoint.isStackFlow,
 		InterfaceRoute:      true,
 		Configuration:       device.Configuration{MTU: mtu},
+	}
+	if options.InnerDomainResolver != nil {
+		innerDNSOpts, err := dialer.NewInnerDNSQueryOptions(ctx, options.InnerDomainResolver)
+		if err != nil {
+			return nil, E.Cause(err, "inner domain resolver")
+		}
+		tailscaleEndpoint.innerDNSQueryOptions = innerDNSOpts
 	}
 	return tailscaleEndpoint, nil
 }
@@ -482,7 +490,7 @@ func (t *Endpoint) DialContext(ctx context.Context, network string, destination 
 		return nil, err
 	}
 	if destination.IsDomain() {
-		destinationAddresses, err := t.dnsRouter.Lookup(ctx, destination.Fqdn, adapter.DNSQueryOptions{})
+		destinationAddresses, err := t.dnsRouter.Lookup(ctx, destination.Fqdn, t.innerDNSQueryOptions)
 		if err != nil {
 			return nil, err
 		}
@@ -504,7 +512,7 @@ func (t *Endpoint) ListenPacketWithDestination(ctx context.Context, destination 
 		return nil, netip.Addr{}, err
 	}
 	if destination.IsDomain() {
-		destinationAddresses, err := t.dnsRouter.Lookup(ctx, destination.Fqdn, adapter.DNSQueryOptions{})
+		destinationAddresses, err := t.dnsRouter.Lookup(ctx, destination.Fqdn, t.innerDNSQueryOptions)
 		if err != nil {
 			return nil, netip.Addr{}, err
 		}
