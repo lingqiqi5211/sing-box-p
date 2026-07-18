@@ -35,6 +35,7 @@ var (
 	_ dialer.PacketDialerWithDestination = (*Outbound)(nil)
 	_ dialer.DirectDialer                = (*Outbound)(nil)
 	_ adapter.FlowOutbound               = (*Outbound)(nil)
+	_ adapter.FlowOutboundDomainResolver = (*Outbound)(nil)
 	_ adapter.InterfaceUpdateListener    = (*Outbound)(nil)
 )
 
@@ -53,6 +54,7 @@ type Outbound struct {
 	isEmpty        bool
 	myAddresses    common.TypedValue[[]netip.Prefix]
 	icmpPort       *ping.Port
+	domainResolveOptions adapter.DNSQueryOptions
 }
 
 func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.DirectOutboundOptions) (adapter.Outbound, error) {
@@ -80,6 +82,10 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		isEmpty: reflect.DeepEqual(options.DialerOptions, option.DialerOptions{
 			AbstractDialerOptions: option.AbstractDialerOptions{UDPFragmentDefault: true},
 		}),
+	}
+	// Snapshot the options before the first concurrent L4 dial initializes the dialer.
+	if resolveDialer, loaded := outboundDialer.(dialer.ResolveDialer); loaded {
+		outbound.domainResolveOptions = resolveDialer.QueryOptions()
 	}
 	//nolint:staticcheck
 	if options.ProxyProtocol != 0 {
@@ -218,6 +224,10 @@ func (h *Outbound) PreMatchFlow(network string, destination netip.Addr) adapter.
 		return adapter.PreMatchFlow
 	}
 	return adapter.PreMatchContinue
+}
+
+func (h *Outbound) FlowDomainResolveOptions() adapter.DNSQueryOptions {
+	return h.domainResolveOptions
 }
 
 func (h *Outbound) PortAddresses() (netip.Addr, netip.Addr) {
