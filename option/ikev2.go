@@ -7,7 +7,8 @@ import (
 )
 
 type IKEv2EndpointOptions struct {
-	InnerDomainResolver *DomainResolveOptions `json:"inner_domain_resolver,omitempty"`
+	TCPCongestionControl TCPCongestionControl  `json:"tcp_congestion_control,omitempty" enum:"reno,cubic,bbr"`
+	InnerDomainResolver  *DomainResolveOptions `json:"inner_domain_resolver,omitempty"`
 	System              bool                  `json:"system,omitempty"`
 	Name                string                `json:"name,omitempty"`
 	MTU                 uint32                `json:"mtu,omitempty"`
