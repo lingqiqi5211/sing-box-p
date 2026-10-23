@@ -204,3 +204,5 @@ replace github.com/sagernet/quic-go => github.com/reF1nd/quic-go v0.66.0-sing-bo
 replace github.com/sagernet/sing-quic => github.com/reF1nd/sing-quic v0.7.2-0.20261223121200-485a6e26096a
 
 require gopkg.in/yaml.v3 v3.0.1 // indirect
+
+replace github.com/sagernet/sing => github.com/reF1nd/sing v0.9.7-0.20261223121007-12cf03d6104f
