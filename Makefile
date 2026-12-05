@@ -27,6 +27,13 @@ ci_build:
 	go build $(PARAMS) $(MAIN) && \
 	go build $(MAIN_PARAMS) $(MAIN)
 
+# Commit the Windows resources so plain go build also embeds the application manifest.
+.PHONY: generate_windows_manifest
+generate_windows_manifest:
+	cd cmd/sing-box && for arch in 386 amd64 arm64; do \
+		go run github.com/akavel/rsrc@v0.10.2 -arch $$arch -manifest sing-box.manifest -o manifest_windows_$$arch.syso || exit 1; \
+	done
+
 generate_completions:
 	go run -v -ldflags "$(LDFLAGS_SHARED)" --tags "$(TAGS),generate_completions" $(MAIN)
 
