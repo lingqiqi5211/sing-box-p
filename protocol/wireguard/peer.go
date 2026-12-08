@@ -61,7 +61,9 @@ func (s *peerStack) prepare(ctx context.Context) (N.Dialer, error) {
 	if err := s.endpoint.ensureStarted(ctx); err != nil {
 		return nil, err
 	}
-	s.endpoint.resume()
+	if err := s.endpoint.ensureLinkStarted(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.endpoint.currentCycleErrorForDomain(ctx, s.domain); err != nil {
 		return nil, err
 	}
@@ -136,6 +138,10 @@ func (s *peerStack) load() (device.Device, error) {
 		return nil, err
 	}
 	stack.SetPacketWriter(func(packets []*buf.Buffer) error {
+		if w.enqueuePendingWakeBuffersForPeer(s.peer, packets) {
+			return nil
+		}
+		w.onOutboundPacket()
 		buf.ReleaseMulti(s.peer.WriteBuffers(packets))
 		return nil
 	})

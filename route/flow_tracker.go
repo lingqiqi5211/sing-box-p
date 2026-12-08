@@ -13,6 +13,22 @@ var (
 	_ tun.FlowTracker = (*multiFlowTracker)(nil)
 )
 
+type flowCloseCallback struct {
+	onClose func()
+}
+
+func (t *flowCloseCallback) AttachFlow(tun.FlowHandle) {}
+
+func (t *flowCloseCallback) CountForward(int) {}
+
+func (t *flowCloseCallback) CountReverse(int) {}
+
+func (t *flowCloseCallback) FlowEstablished() {}
+
+func (t *flowCloseCallback) CloseFlow(tun.FlowCloseReason) {
+	t.onClose()
+}
+
 type multiFlowTracker struct {
 	access   sync.Mutex
 	trackers []tun.FlowTracker
