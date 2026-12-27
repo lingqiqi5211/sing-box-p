@@ -199,12 +199,9 @@ require (
 
 replace github.com/sagernet/sing-anytls => github.com/reF1nd/sing-anytls v0.0.0-20261203092544-35fb4d9a68e8
 
-
-
 require gopkg.in/yaml.v3 v3.0.1 // indirect
 
 replace github.com/sagernet/sing => github.com/reF1nd/sing v0.9.7-0.20261223121007-12cf03d6104f
-
 
 replace github.com/sagernet/sing-quic => github.com/reF1nd/sing-quic v0.7.2-0.20261223121228-7e56d114a735
 
