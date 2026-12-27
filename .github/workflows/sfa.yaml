@@ -1,12 +1,11 @@
 name: Build SFA
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - dev-next
-      - dev
-      - main
+    branches: [fix/beta6-ci]
+
+permissions:
+  contents: read
 
 jobs:
   prepare:
@@ -35,7 +34,7 @@ jobs:
       - name: Get sing-box version
         id: sing-box
         run: |
-          if [[ "$GITHUB_REF_NAME" == "dev" ]]; then
+          if [[ "$GITHUB_REF_NAME" == "fix/beta6-ci" ]]; then
             # Upstream moved the changelog out of this repository.
             VERSION=$(git log --first-parent -1 --format=%s -E --grep='^build: v[0-9]+\.[0-9]+\.[0-9]+(-[[:alnum:].-]+)? core & app$' | cut -d' ' -f2)
             VERSION=${VERSION#v}
@@ -177,101 +176,9 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:assembleOtherRelease
 
-      - name: Sign App
-        uses: PuerNya/sign-android-release@v2.0.4
-        env:
-          BUILD_TOOLS_VERSION: ${{ needs.prepare.outputs.build-tools-version }}
-        with:
-          alias: ${{ secrets.ALIAS }}
-          releaseDirectory: sfa/app/build/outputs/apk/other/release
-          signingKeyBase64: ${{ secrets.SIGN_KEY }}
-          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
-
-      - name: Upload Artifacts
+      - name: Upload unsigned APK for validation
         uses: actions/upload-artifact@v5
         with:
-          name: sfa-apks
-          path: sfa/app/build/outputs/apk/other/release/*-signed.apk
-          compression-level: 9
-
-  upload-release:
-    permissions: write-all
-    if: ${{ github.ref_type == 'branch' && !startsWith(github.event_name, 'pull_request') }}
-    needs: [prepare, build-apk]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Get Version Tag
-        run: |
-          if [[ "$GITHUB_REF_NAME" == "dev" ]]; then
-            TAG="v${{ needs.prepare.outputs.sing-box-version }}"
-          else
-            git fetch --tags --force origin
-            if [[ "$GITHUB_REF_NAME" == "dev-next" ]]; then
-              TAG=$(git describe --tags "$(git rev-list --tags --max-count=1)")
-            else
-              TAG=$(git describe --tags --abbrev=0)
-            fi
-          fi
-          test -n "$TAG"
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-        shell: bash
-
-      - uses: actions/download-artifact@v6
-        with:
-          name: sfa-apks
-          path: release_files
-
-      - name: Set Build Time
-        run: |
-          echo "BUILDTIME=$(TZ=Asia/Shanghai date)" >> $GITHUB_ENV
-        shell: bash
-
-      - name: Tag Repo
-        uses: richardsimko/update-tag@v1
-        with:
-          tag_name: ${{ env.TAG }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - run: |
-          cat > release.txt << 'EOF'
-          Release created at  ${{ env.BUILDTIME }}
-          EOF
-
-      - name: Upload Release
-        uses: softprops/action-gh-release@v3
-        if: "${{ success() }}"
-        with:
-          tag_name: ${{ env.TAG }}
-          files: "release_files/*"
-          prerelease: false
-          generate_release_notes: false
-          body_path: release.txt
-          append_body: true
-
-      - name: Prepare Context
-        id: prepare-context
-        run: |
-          TAGS=$(cat release/DEFAULT_BUILD_TAGS)
-          {
-            echo 'CONTEXT<<EOF'
-            echo -e "SFA Build\n\n🏷️ Tags: ${TAGS}"
-            echo EOF
-          } >> $GITHUB_OUTPUT
-
-      - name: Send to Telegram
-        uses: xireiki/channel-post@v1
-        with:
-          chat_id: ${{ secrets.CHAT_ID }}
-          bot_token: ${{ secrets.BOT_TOKEN }}
-          path: "release_files/*"
-          context: "${{ steps.prepare-context.outputs.CONTEXT }}"
-          parse_mode: HTML
-          large_file: true
-          api_id: ${{ secrets.API_ID }}
-          api_hash: ${{ secrets.API_HASH }}
-          method: sendFile
+          name: sfa-unsigned
+          path: sfa/app/build/outputs/apk/other/release/*.apk
+          if-no-files-found: error

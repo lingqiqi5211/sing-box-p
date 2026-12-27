@@ -2,6 +2,7 @@ name: Build Core
 
 on:
   push:
+    branches: [fix/beta6-ci]
   workflow_dispatch:
     inputs:
       native_macos:
@@ -9,13 +10,15 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 jobs:
   prepare:
     runs-on: ubuntu-latest
     outputs:
       go-version: ${{ steps.go.outputs.go-version }}
       tags: ${{ steps.set-var.outputs.TAGS }}
-      telegram-ready: ${{ steps.set-var.outputs.telegram-ready }}
       sing-box-version: ${{ steps.set-var.outputs.sing-box-version }}
       should-skip: ${{ steps.check-skip.outputs.should-skip }}
     steps:
@@ -46,7 +49,7 @@ jobs:
         run: |
           TAGS=$(cat release/DEFAULT_BUILD_TAGS)
           echo tags=$TAGS >> $GITHUB_OUTPUT
-          if [[ "$GITHUB_REF_NAME" == "dev" ]]; then
+          if [[ "$GITHUB_REF_NAME" == "fix/beta6-ci" ]]; then
             # Upstream moved the changelog out of this repository.
             VERSION=$(git log --first-parent -1 --format=%s -E --grep='^build: v[0-9]+\.[0-9]+\.[0-9]+(-[[:alnum:].-]+)? core & app$' | cut -d' ' -f2)
             VERSION=${VERSION#v}
@@ -56,14 +59,6 @@ jobs:
           test "$VERSION" != "unknown"
           test -n "${VERSION}"
           echo "sing-box-version=${VERSION}" >> "$GITHUB_OUTPUT"
-          if [[ -n $API_HASH && -n $API_ID && -n $BOT_TOKEN && -n $CHAT_ID ]]; then
-            echo telegram-ready=true >> $GITHUB_OUTPUT
-          fi
-        env:
-          API_HASH: ${{ secrets.API_HASH }}
-          API_ID: ${{ secrets.API_ID }}
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
 
   build:
     runs-on: ${{ matrix.runner }}
@@ -250,130 +245,3 @@ jobs:
           name: sing-box-darwin-arm64
           path: sing-box
           if-no-files-found: error
-
-  release:
-    permissions: write-all
-    runs-on: ubuntu-latest
-    needs:
-      - build
-      - build-darwin
-      - prepare
-    if: "${{ needs.prepare.outputs['should-skip'] != 'true' }}"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Get artifacts
-        uses: actions/download-artifact@v6
-
-      - name: Rename Artifacts
-        run: |
-          # Artifacts are downloaded into subdirectories by default
-          mv sing-box-windows-arm64/sing-box.exe sing-box_windows_arm64.exe
-          mv sing-box-windows-amd64/sing-box.exe sing-box_windows_amd64.exe
-          mv sing-box-linux-amd64/sing-box sing-box_linux_amd64
-          mv sing-box-darwin-arm64/sing-box sing-box_darwin_arm64
-          mv sing-box-android-arm64/sing-box sing-box_android_arm64
-          # Remove empty directories
-          find . -maxdepth 1 -type d -empty -delete
-
-      - name: Get Version
-        run: |
-          if [[ "$GITHUB_REF_NAME" == "dev" ]]; then
-            TAG="v${{ needs.prepare.outputs.sing-box-version }}"
-          else
-            git fetch --tags --force origin
-            if [[ "$GITHUB_REF_NAME" == "dev-next" ]]; then
-              TAG=$(git describe --tags "$(git rev-list --tags --max-count=1)")
-            else
-              TAG=$(git describe --tags --abbrev=0)
-            fi
-          fi
-          test -n "$TAG"
-          PREVIOUS_TAG=
-          while IFS= read -r RELEASE_TAG; do
-            if [ "$RELEASE_TAG" != "$TAG" ]; then
-              PREVIOUS_TAG=$RELEASE_TAG
-              break
-            fi
-          done < <(
-            gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-              --jq '.[] | select(.draft == false) | .tag_name'
-          )
-          test -n "$PREVIOUS_TAG"
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-          echo "PREVIOUS_TAG=$PREVIOUS_TAG" >> "$GITHUB_ENV"
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-      - name: Set Env
-        run: |
-          echo "BUILDTIME=$(TZ=Asia/Shanghai date)" >> $GITHUB_ENV
-        shell: bash
-
-      - name: Tag Repo
-        uses: richardsimko/update-tag@v1
-        with:
-          tag_name: ${{ env.TAG }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - run: |
-          cat > release.txt << 'EOF'
-          Release created at  ${{ env.BUILDTIME }}
-          EOF
-
-      - name: Upload Prerelease
-        uses: softprops/action-gh-release@v3
-        if: ${{ success() }}
-        with:
-          tag_name: ${{ env.TAG }}
-          files: |
-            sing-box_*
-          prerelease: true
-          generate_release_notes: true
-          previous_tag: ${{ env.PREVIOUS_TAG }}
-          body_path: release.txt
-
-      - name: Upload Release
-        uses: softprops/action-gh-release@v3
-        if: ${{ success() }}
-        with:
-          tag_name: ${{ env.TAG }}
-          files: |
-            sing-box_*
-          prerelease: false
-          generate_release_notes: true
-          previous_tag: ${{ env.PREVIOUS_TAG }}
-          body_path: release.txt
-
-      - name: Prepare Context
-        id: prepare-context
-        env:
-          SING_BOX_VERSION: ${{ needs.prepare.outputs.sing-box-version }}
-          GO_VERSION: ${{ needs.prepare.outputs.go-version }}
-          TAGS: ${{ needs.prepare.outputs.tags }}
-        run: |
-          {
-            echo 'CONTEXT<<EOF'
-            echo -e "sing-box v${SING_BOX_VERSION}\n\n🛠️ Built with Go v${GO_VERSION}\n\n🏷️ Tags: ${TAGS}\n\n✨ Commit:"
-            git log -n 8 --pretty=format:'%an/%cn- %s' | grep -E '(lingqiqi|yelnoo|lux5am|xchacha20-poly1305|PuerNya|reF1nd|0xffffharry|dyhkwong)' | sed 's/^[^ ]* //'
-            echo EOF
-          } >> $GITHUB_OUTPUT
-
-      - name: Send to Telegram
-        if: "${{ needs.prepare.outputs['telegram-ready'] == 'true' }}"
-        uses: xireiki/channel-post@v1
-        with:
-          chat_id: ${{ secrets.CHAT_ID }}
-          bot_token: ${{ secrets.BOT_TOKEN }}
-          path: "sing-box_*"
-          context: "${{ steps.prepare-context.outputs.CONTEXT }}"
-          parse_mode: HTML
-          large_file: true
-          api_id: ${{ secrets.API_ID }}
-          api_hash: ${{ secrets.API_HASH }}
-          method: sendFile
