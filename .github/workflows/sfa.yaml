@@ -15,7 +15,6 @@ jobs:
       go-version: ${{ steps.go.outputs.version }}
       sing-box-version: ${{ steps.sing-box.outputs.version }}
       build-tools-version: ${{ steps.sdk.outputs.version }}
-      branch: ${{ steps.app_branch.outputs.branch }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -51,25 +50,13 @@ jobs:
         id: sdk
         run: echo version=$(ls $ANDROID_HOME/build-tools | tail -n 1) >> $GITHUB_OUTPUT
 
-      - name: Set app branch
-        id: app_branch
-        run: echo "branch=main" >> $GITHUB_OUTPUT
-
   build-libbox:
     needs: prepare
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - goarch: arm64
-            gomobile_target: android/arm64
-          - goarch: arm
-            gomobile_target: android/arm
-          - goarch: amd64
-            gomobile_target: android/amd64
-          - goarch: 386
-            gomobile_target: android/386
+        goarch: [arm64, arm, amd64, '386']
     steps:
       - uses: actions/checkout@v6
         with:
@@ -90,38 +77,61 @@ jobs:
         uses: nttld/setup-ndk@v1
         id: setup-ndk
         with:
-          ndk-version: r29
+          ndk-version: r28
 
-      - name: Install dependencies
-        run: make lib_install
+      - name: Setup Kotlin for sing-ffi
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/JetBrains/kotlin/releases/download/v2.4.10/kotlin-compiler-2.4.10.zip -o kotlin.zip
+          echo '473dd66c7a3ef4b182065b3da670466c1bf2773a9dbb0ed8b33a39fe9d4f876d  kotlin.zip' | sha256sum -c -
+          unzip -q kotlin.zip
+          echo "$PWD/kotlinc/bin" >> "$GITHUB_PATH"
+          echo "KOTLIN_HOME=$PWD/kotlinc" >> "$GITHUB_ENV"
 
       - name: Build libbox per arch
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
           VERSION: ${{ needs.prepare.outputs.sing-box-version }}
-          CGO_ENABLED: '1'
-          CGO_LDFLAGS: "-lc++"
         run: |
-          TAGS=$(cat release/DEFAULT_BUILD_TAGS)
-          gomobile bind -v -target ${{ matrix.gomobile_target }} -trimpath -androidapi 21 -javapkg=io.nekohasekai -libname=box -tags ${TAGS} -ldflags "-s -buildid= -X github.com/sagernet/sing-box/constant.Version=${VERSION}-077 $(cat release/LDFLAGS)" -o libbox-${{ matrix.goarch }}.aar ./experimental/libbox
+          # Keep the fork's features and let sing-ffi apply each platform's exclusions.
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          config = Path('experimental/libbox/ffi.json')
+          project = json.loads(config.read_text())
+          tags = project['build']['tags']
+          for tag in Path('release/DEFAULT_BUILD_TAGS').read_text().strip().split(','):
+              if tag not in tags:
+                  tags.append(tag)
+          config.write_text(json.dumps(project))
+          PY
+          make lib_android TARGET=android/${{ matrix.goarch }} VERSION="${VERSION}-077" OUT=dist
+          test -s dist/libbox.aar && test -s dist/libbox-legacy.aar
 
       - name: Upload partial artifact
         uses: actions/upload-artifact@v5
         with:
           name: libbox-${{ matrix.goarch }}
-          path: libbox-${{ matrix.goarch }}.aar
+          path: dist/*.aar
+          if-no-files-found: error
 
   build-apk:
     needs: [prepare, build-libbox]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ needs.prepare.outputs.go-version }}
+
+      # SagerNet beta.6 (72d9c4f495) plus the listener and VPN route API used by this fork.
       - name: Checkout App Repo
         uses: actions/checkout@v6
         with:
           path: sfa
-          repository: SagerNet/sing-box-for-android
-          ref: ${{ needs.prepare.outputs.branch }}
-          submodules: recursive
+          repository: reF1nd/sing-box-for-android
+          ref: fe1d00a8b45300556482477246f1cba73acce2a0
+          persist-credentials: false
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -138,34 +148,14 @@ jobs:
       - name: Download all libbox artifacts
         uses: actions/download-artifact@v6
         with:
+          pattern: libbox-*
           path: artifacts
 
-      - name: Merge AARs and Inject libc++
-        env:
-          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+      - name: Merge native libraries for each Android API level
         run: |
-          mkdir -p merged_aar
-
-          unzip -q artifacts/libbox-arm64/libbox-arm64.aar -d merged_aar
-          unzip -qo artifacts/libbox-arm/libbox-arm.aar "jni/*" -d merged_aar
-          unzip -qo artifacts/libbox-amd64/libbox-amd64.aar "jni/*" -d merged_aar
-          unzip -qo artifacts/libbox-386/libbox-386.aar "jni/*" -d merged_aar
-
-          NDK_SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
-
-          echo "Injecting libc++_shared.so..."
-          cp "$NDK_SYSROOT/aarch64-linux-android/libc++_shared.so" merged_aar/jni/arm64-v8a/
-          cp "$NDK_SYSROOT/arm-linux-androideabi/libc++_shared.so" merged_aar/jni/armeabi-v7a/
-          cp "$NDK_SYSROOT/x86_64-linux-android/libc++_shared.so" merged_aar/jni/x86_64/
-          cp "$NDK_SYSROOT/i686-linux-android/libc++_shared.so" merged_aar/jni/x86/
-
-          cd merged_aar
-          zip -r ../libbox.aar .
-          cd ..
-
-          mkdir -p sfa/app/libs/
-          cp libbox.aar sfa/app/libs/
-          cp libbox.aar sfa/app/libs/libbox-legacy.aar
+          for aar in libbox.aar libbox-legacy.aar; do
+            go run ./cmd/internal/merge_aar -output "sfa/app/libs/$aar" artifacts/libbox-{arm64,arm,amd64,386}/"$aar"
+          done
 
 
       - name: Build APK
@@ -179,13 +169,13 @@ jobs:
           echo "org.gradle.jvmargs=-Xmx8192m -Dfile.encoding=UTF-8 -XX:+UseParallelGC" >> gradle.properties
           echo "org.gradle.caching=false" >> gradle.properties
           echo "org.gradle.parallel=true" >> gradle.properties
-          echo "VERSION_NAME=${VERSION}" > local.properties
-          echo "VERSION_CODE=$(date +%Y%m%d%H)" >> local.properties
+          # Keep the client version code so future SFA releases can still upgrade this APK.
+          sed -i "s/^VERSION_NAME=.*/VERSION_NAME=${VERSION}/" version.properties
 
           sed -i '/signingConfig =/d' app/build.gradle.kts
 
           chmod +x ./gradlew
-          ./gradlew assembleRelease
+          ./gradlew :app:assembleOtherRelease
 
       - name: Sign App
         uses: PuerNya/sign-android-release@v2.0.4
