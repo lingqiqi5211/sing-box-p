@@ -233,10 +233,13 @@ func TestResolveRouteOnlySequentialAndDialRestore(t *testing.T) {
 		require.True(t, metadata.Destination.Addr.Is4())
 	})
 
-	t.Run("strict_json_rejects_removed_match_only_option", func(t *testing.T) {
+	t.Run("strict_json_accepts_legacy_match_only_and_rejects_conflicts", func(t *testing.T) {
 		var action option.RuleAction
 		err := json.UnmarshalDisallowUnknownFields([]byte(`{"action":"resolve","match_only":true}`), &action)
-		require.Error(t, err)
+		require.NoError(t, err)
+		require.True(t, action.ResolveOptions.RouteOnly)
+		err = json.UnmarshalDisallowUnknownFields([]byte(`{"action":"resolve","match_only":true,"route_only":false}`), &action)
+		require.ErrorContains(t, err, "conflicting match_only")
 
 		var valid option.RuleAction
 		err = json.UnmarshalDisallowUnknownFields([]byte(`{"action":"resolve","route_only":true}`), &valid)

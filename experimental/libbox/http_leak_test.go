@@ -138,8 +138,8 @@ func TestCommandServerStartErrorDuringStandaloneDial(t *testing.T) {
 
 	waitSignal(t, dialStarted, "standalone dial start")
 
-	// Reproduce a config decode failure (removed match_only field) like the user's crash report.
-	err = server.StartOrReloadService(`{"route":{"rules":[{"action":"resolve","match_only":true}]}}`, OverrideOptions{})
+	// Conflicting spellings fail during config decoding, before service startup.
+	err = server.StartOrReloadService(`{"route":{"rules":[{"action":"resolve","match_only":true,"route_only":false}]}}`, OverrideOptions{})
 	require.Error(t, err)
 	require.ErrorContains(t, err, "match_only")
 

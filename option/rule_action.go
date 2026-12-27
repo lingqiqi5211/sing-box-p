@@ -330,6 +330,30 @@ type RouteActionResolve struct {
 	ClientSubnet           *badoption.Prefixable `json:"client_subnet,omitempty"`
 }
 
+type routeActionResolve RouteActionResolve
+
+// Accept the previous fork spelling on input. Always emit route_only.
+func (r *RouteActionResolve) UnmarshalJSONContext(ctx context.Context, data []byte) error {
+	var options struct {
+		routeActionResolve
+		MatchOnly *bool `json:"match_only,omitempty"`
+		RouteOnly *bool `json:"route_only,omitempty"`
+	}
+	if err := json.UnmarshalContextDisallowUnknownFields(ctx, data, &options); err != nil {
+		return err
+	}
+	if options.MatchOnly != nil && options.RouteOnly != nil && *options.MatchOnly != *options.RouteOnly {
+		return E.New("conflicting match_only and route_only values")
+	}
+	*r = RouteActionResolve(options.routeActionResolve)
+	if options.RouteOnly != nil {
+		r.RouteOnly = *options.RouteOnly
+	} else if options.MatchOnly != nil {
+		r.RouteOnly = *options.MatchOnly
+	}
+	return nil
+}
+
 type DNSRouteActionPredefined struct {
 	Rcode  *DNSRCode                            `json:"rcode,omitempty"`
 	Answer badoption.Listable[DNSRecordOptions] `json:"answer,omitempty"`
