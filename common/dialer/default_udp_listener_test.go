@@ -41,6 +41,10 @@ func TestDefaultDialerListenUDPSkipsEgressWithoutMonitor(t *testing.T) {
 	require.Nil(t, stop)
 }
 
+type batchTestMonitor struct{ tun.DefaultInterfaceMonitor }
+
+func (batchTestMonitor) DefaultInterface() *control.Interface { return nil }
+
 type trackingCustomPacketConn struct {
 	net.PacketConn
 	readFromCalled atomic.Int32
@@ -114,8 +118,11 @@ func TestWrapUDPPacketConnCleanupPreservesUDPBatchIO(t *testing.T) {
 		require.NoError(t, err)
 
 		egressConn := tun.NewUDPEgressConn(udpConn, tun.UDPEgressOptions{
-			Logger:  logger.NOP(),
-			Network: "udp4",
+			Logger:           logger.NOP(),
+			Network:          "udp4",
+			InterfaceFinder:  control.NewDefaultInterfaceFinder(),
+			InterfaceMonitor: batchTestMonitor{},
+			IsExempt:         func() bool { return false },
 		})
 		rawPacketConn := bufio.NewPacketConn(egressConn)
 		_, rawReaderOK := bufio.CreatePacketBatchReadWaiter(rawPacketConn)

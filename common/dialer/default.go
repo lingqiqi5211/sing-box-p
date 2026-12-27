@@ -552,7 +552,7 @@ func (d *DefaultDialer) NewUDPListenerConn(logger logger.Logger, network string,
 	if !d.canUseUDPEgress() {
 		return conn
 	}
-	return tun.NewUDPEgressConn(conn, d.udpEgressOptions(network, logger))
+	return d.newUDPEgressConn(conn, d.udpEgressOptions(network, logger))
 }
 
 func (d *DefaultDialer) WatchUDPEgress(network string, logger logger.Logger, add func(prefix netip.Prefix, control control.Func) (remove func(), err error)) (stop func()) {
@@ -564,16 +564,15 @@ func (d *DefaultDialer) WatchUDPEgress(network string, logger logger.Logger, add
 
 func (d *DefaultDialer) udpEgressOptions(network string, logger logger.Logger) tun.UDPEgressOptions {
 	return tun.UDPEgressOptions{
-		Logger:           logger,
-		Network:          network,
-		Control:          d.UDPListenerBaseControl(),
+		Logger:  logger,
+		Network: network,
+		// sing-tun binds each member to its own interface. Rebinding through
+		// auto-detect needs CAP_NET_RAW on Linux and can select a different NIC.
+		Control:          d.udpListener.Control,
 		InterfaceFinder:  d.networkManager.InterfaceFinder(),
 		InterfaceMonitor: d.networkManager.InterfaceMonitor(),
 		IsExempt: func() bool {
 			return d.networkManager.AutoRedirectOutputMark() != 0
-		},
-		OnMemberCreated: func(conn *net.UDPConn) (func(), error) {
-			return d.OnUDPSocketCreated(conn)
 		},
 	}
 }

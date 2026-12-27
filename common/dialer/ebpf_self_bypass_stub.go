@@ -9,6 +9,7 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/control"
 	M "github.com/sagernet/sing/common/metadata"
 
@@ -19,6 +20,10 @@ func appendEBPFSelfBypassDialer(_ adapter.NetworkManager, _ *net.Dialer) {}
 
 func appendEBPFOutboundPortReservation(_ adapter.NetworkManager, controlFunc control.Func, _, _ bool) control.Func {
 	return controlFunc
+}
+
+func (d *DefaultDialer) newUDPEgressConn(conn *net.UDPConn, options tun.UDPEgressOptions) net.PacketConn {
+	return tun.NewUDPEgressConn(conn, options)
 }
 
 func (d *DefaultDialer) selfBypassTracker() any { return nil }

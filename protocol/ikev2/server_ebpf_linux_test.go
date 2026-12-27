@@ -99,7 +99,8 @@ func (r *testEBPFSelfBypassRegistry) RegisterSocket(raw syscall.RawConn) (common
 	return commonEBPF.SocketRegistration{Cookie: cookie}, nil
 }
 
-func (r *testEBPFSelfBypassRegistry) UnregisterCookie(cookie uint64) error {
+func (r *testEBPFSelfBypassRegistry) UnregisterSocket(reg commonEBPF.SocketRegistration) error {
+	cookie := reg.Cookie
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.unregisterCalls++
