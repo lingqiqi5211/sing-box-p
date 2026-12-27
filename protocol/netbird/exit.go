@@ -31,7 +31,7 @@ func (e *Endpoint) DeriveOutbound(parameters json.RawMessage) (adapter.Outbound,
 	}
 	tag := e.Tag() + "[exit_node=" + options.ExitNode + "]"
 	exitDialer := e.client.NewExitNodeDialer(options.ExitNode)
-	return device.NewPeerOutbound(e.ctx, e, tag, func(ctx context.Context) (N.Dialer, error) {
+	return device.NewPeerOutbound(e.ctx, e, tag, adapter.DNSQueryOptions{}, func(ctx context.Context) (N.Dialer, error) {
 		if !e.started.Load() {
 			return nil, netbird.ErrNotReady
 		}
