@@ -1,0 +1,277 @@
+name: Build SFA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dev-next
+      - dev
+      - main
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      go-version: ${{ steps.go.outputs.version }}
+      sing-box-version: ${{ steps.sing-box.outputs.version }}
+      build-tools-version: ${{ steps.sdk.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Get Go version
+        id: go
+        run: |
+          # Pinned: Go 1.27 miscompiles the //go:linkname hacks in common/badtls
+          # and produces corrupted error values at runtime.
+          echo version=1.26.11 >> $GITHUB_OUTPUT
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+
+      - name: Get sing-box version
+        id: sing-box
+        run: |
+          if [[ "$GITHUB_REF_NAME" == "dev" ]]; then
+            # Upstream moved the changelog out of this repository.
+            VERSION=$(git log --first-parent -1 --format=%s -E --grep='^build: v[0-9]+\.[0-9]+\.[0-9]+(-[[:alnum:].-]+)? core & app$' | cut -d' ' -f2)
+            VERSION=${VERSION#v}
+          else
+            VERSION=$(go run ./cmd/internal/read_tag)
+          fi
+          test "$VERSION" != "unknown"
+          test -n "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Get Build Tools Version
+        id: sdk
+        run: echo version=$(ls $ANDROID_HOME/build-tools | tail -n 1) >> $GITHUB_OUTPUT
+
+  build-libbox:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        goarch: [arm64, arm, amd64, '386']
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ needs.prepare.outputs.go-version }}
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: 21
+
+      - name: Setup NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r28
+
+      - name: Setup Kotlin for sing-ffi
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/JetBrains/kotlin/releases/download/v2.4.10/kotlin-compiler-2.4.10.zip -o kotlin.zip
+          echo '473dd66c7a3ef4b182065b3da670466c1bf2773a9dbb0ed8b33a39fe9d4f876d  kotlin.zip' | sha256sum -c -
+          unzip -q kotlin.zip
+          echo "$PWD/kotlinc/bin" >> "$GITHUB_PATH"
+          echo "KOTLIN_HOME=$PWD/kotlinc" >> "$GITHUB_ENV"
+
+      - name: Build libbox per arch
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          VERSION: ${{ needs.prepare.outputs.sing-box-version }}
+        run: |
+          # Keep the fork's features and let sing-ffi apply each platform's exclusions.
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          config = Path('experimental/libbox/ffi.json')
+          project = json.loads(config.read_text())
+          tags = project['build']['tags']
+          for tag in Path('release/DEFAULT_BUILD_TAGS').read_text().strip().split(','):
+              if tag not in tags:
+                  tags.append(tag)
+          config.write_text(json.dumps(project))
+          PY
+          make lib_android TARGET=android/${{ matrix.goarch }} VERSION="${VERSION}-077" OUT=dist
+          test -s dist/libbox.aar && test -s dist/libbox-legacy.aar
+
+      - name: Upload partial artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: libbox-${{ matrix.goarch }}
+          path: dist/*.aar
+          if-no-files-found: error
+
+  build-apk:
+    needs: [prepare, build-libbox]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ needs.prepare.outputs.go-version }}
+
+      # SagerNet beta.6 (72d9c4f495) plus the listener and VPN route API used by this fork.
+      - name: Checkout App Repo
+        uses: actions/checkout@v6
+        with:
+          path: sfa
+          repository: reF1nd/sing-box-for-android
+          ref: fe1d00a8b45300556482477246f1cba73acce2a0
+          persist-credentials: false
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: 21
+
+      - name: Setup NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r28
+
+      - name: Download all libbox artifacts
+        uses: actions/download-artifact@v6
+        with:
+          pattern: libbox-*
+          path: artifacts
+
+      - name: Merge native libraries for each Android API level
+        run: |
+          for aar in libbox.aar libbox-legacy.aar; do
+            go run ./cmd/internal/merge_aar -output "sfa/app/libs/$aar" artifacts/libbox-{arm64,arm,amd64,386}/"$aar"
+          done
+
+
+      - name: Build APK
+        env:
+          VERSION: ${{ needs.prepare.outputs.sing-box-version }}
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          cd sfa
+          echo "" >> gradle.properties
+          echo "org.gradle.jvmargs=-Xmx8192m -Dfile.encoding=UTF-8 -XX:+UseParallelGC" >> gradle.properties
+          echo "org.gradle.caching=false" >> gradle.properties
+          echo "org.gradle.parallel=true" >> gradle.properties
+          # Keep the client version code so future SFA releases can still upgrade this APK.
+          sed -i "s/^VERSION_NAME=.*/VERSION_NAME=${VERSION}/" version.properties
+
+          sed -i '/signingConfig =/d' app/build.gradle.kts
+
+          chmod +x ./gradlew
+          ./gradlew :app:assembleOtherRelease
+
+      - name: Sign App
+        uses: PuerNya/sign-android-release@v2.0.4
+        env:
+          BUILD_TOOLS_VERSION: ${{ needs.prepare.outputs.build-tools-version }}
+        with:
+          alias: ${{ secrets.ALIAS }}
+          releaseDirectory: sfa/app/build/outputs/apk/other/release
+          signingKeyBase64: ${{ secrets.SIGN_KEY }}
+          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v5
+        with:
+          name: sfa-apks
+          path: sfa/app/build/outputs/apk/other/release/*-signed.apk
+          compression-level: 9
+
+  upload-release:
+    permissions: write-all
+    if: ${{ github.ref_type == 'branch' && !startsWith(github.event_name, 'pull_request') }}
+    needs: [prepare, build-apk]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Get Version Tag
+        run: |
+          if [[ "$GITHUB_REF_NAME" == "dev" ]]; then
+            TAG="v${{ needs.prepare.outputs.sing-box-version }}"
+          else
+            git fetch --tags --force origin
+            if [[ "$GITHUB_REF_NAME" == "dev-next" ]]; then
+              TAG=$(git describe --tags "$(git rev-list --tags --max-count=1)")
+            else
+              TAG=$(git describe --tags --abbrev=0)
+            fi
+          fi
+          test -n "$TAG"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+        shell: bash
+
+      - uses: actions/download-artifact@v6
+        with:
+          name: sfa-apks
+          path: release_files
+
+      - name: Set Build Time
+        run: |
+          echo "BUILDTIME=$(TZ=Asia/Shanghai date)" >> $GITHUB_ENV
+        shell: bash
+
+      - name: Tag Repo
+        uses: richardsimko/update-tag@v1
+        with:
+          tag_name: ${{ env.TAG }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - run: |
+          cat > release.txt << 'EOF'
+          Release created at  ${{ env.BUILDTIME }}
+          EOF
+
+      - name: Upload Release
+        uses: softprops/action-gh-release@v3
+        if: "${{ success() }}"
+        with:
+          tag_name: ${{ env.TAG }}
+          files: "release_files/*"
+          prerelease: false
+          generate_release_notes: false
+          body_path: release.txt
+          append_body: true
+
+      - name: Prepare Context
+        id: prepare-context
+        run: |
+          TAGS=$(cat release/DEFAULT_BUILD_TAGS)
+          {
+            echo 'CONTEXT<<EOF'
+            echo -e "SFA Build\n\n🏷️ Tags: ${TAGS}"
+            echo EOF
+          } >> $GITHUB_OUTPUT
+
+      - name: Send to Telegram
+        uses: xireiki/channel-post@v1
+        with:
+          chat_id: ${{ secrets.CHAT_ID }}
+          bot_token: ${{ secrets.BOT_TOKEN }}
+          path: "release_files/*"
+          context: "${{ steps.prepare-context.outputs.CONTEXT }}"
+          parse_mode: HTML
+          large_file: true
+          api_id: ${{ secrets.API_ID }}
+          api_hash: ${{ secrets.API_HASH }}
+          method: sendFile
